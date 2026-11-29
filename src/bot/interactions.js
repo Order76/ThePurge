@@ -27,6 +27,12 @@ export async function handleInteraction(context, interaction) {
       return;
     }
 
+    if (interaction.isButton() && interaction.customId.startsWith('play:') && interaction.guild) {
+      const { handlePlayButton } = await import('../services/playLinks.js');
+      await handlePlayButton(context, interaction);
+      return;
+    }
+
     if (!interaction.isChatInputCommand()) return;
 
     if (!interaction.guild) {
