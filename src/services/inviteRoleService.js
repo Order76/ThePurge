@@ -133,16 +133,62 @@ export async function createRoleInvites(context, guild, channel, actor) {
   return out.map((item) => ({ ...item, url: `https://discord.gg/${item.code}`, approval: isPrivilegedRole(item.role) }));
 }
 
-/** On join: which role invite did this member use? Returns { role, code } or null. Must run at join time. */
-export async function resolveInviteRole(context, member) {
-  const guild = member.guild;
-  const links = await loadLinks(context.db, guild.id);
-  if (Object.keys(links).length === 0) return null;
+// ---------- which invite did a new member use? ----------
+
+const vanityUses = new Map(); // guildId -> uses
+const joinQueues = new Map(); // guildId -> promise (joins are checked one at a time so use counts are compared cleanly)
+
+/** Vanity-URL use count, so a join through it can be told apart. */
+export async function refreshVanityCache(guild) {
+  if (!guild?.vanityURLCode || !guild.fetchVanityData) return null;
+  const data = await guild.fetchVanityData().catch(() => null);
+  if (data) vanityUses.set(guild.id, data.uses ?? 0);
+  return data;
+}
+
+async function computeJoinInvite(guild) {
   const before = useCache.get(guild.id) || new Map();
   const invites = await refreshInviteCache(guild);
-  if (!invites) return null;
-  const code = findUsedInvite(before, [...invites.values()]);
-  const link = code ? links[code] : null;
+  if (invites) {
+    const code = findUsedInvite(before, [...invites.values()]);
+    if (code) {
+      const invite = invites.get(code);
+      return {
+        code,
+        inviterId: invite?.inviterId ?? invite?.inviter?.id ?? null,
+        uses: invite?.uses ?? null,
+        channelId: invite?.channelId ?? invite?.channel?.id ?? null,
+        vanity: false,
+      };
+    }
+  }
+  if (guild.vanityURLCode) {
+    const old = vanityUses.get(guild.id);
+    const data = await refreshVanityCache(guild);
+    if (data && old != null && (data.uses ?? 0) > old) return { code: data.code, inviterId: null, uses: data.uses, channelId: null, vanity: true };
+  }
+  return null;
+}
+
+/**
+ * Which invite a member who just joined used: { code, inviterId, uses, channelId, vanity } or null.
+ * Call once per join, at join time; joins in the same server are checked one after another.
+ */
+export function detectJoinInvite(member) {
+  const guild = member.guild;
+  const run = (joinQueues.get(guild.id) || Promise.resolve()).then(() => computeJoinInvite(guild)).catch(() => null);
+  joinQueues.set(guild.id, run);
+  return run;
+}
+
+/** On join: which role invite did this member use? Returns { role, code } or null. Must run at join time. */
+export async function resolveInviteRole(context, member, joinInvite) {
+  const guild = member.guild;
+  const found = joinInvite === undefined ? await detectJoinInvite(member) : joinInvite;
+  const code = found?.code;
+  if (!code) return null;
+  const links = await loadLinks(context.db, guild.id);
+  const link = links[code];
   if (!link) return null;
   const role = guild.roles.cache.get(link.roleId) || await guild.roles.fetch(link.roleId).catch(() => null);
   if (!role) return null;
@@ -150,8 +196,8 @@ export async function resolveInviteRole(context, member) {
 }
 
 /** On join: give the role for the invite used, or ask staff to approve a privileged one. Never throws. */
-export async function handleInviteRoleJoin(context, member, { logChannelId } = {}) {
-  const found = await resolveInviteRole(context, member);
+export async function handleInviteRoleJoin(context, member, { logChannelId, joinInvite } = {}) {
+  const found = await resolveInviteRole(context, member, joinInvite);
   if (!found) return null;
   return grantInviteRole(context, member, found.role, found.code, { logChannelId });
 }

@@ -2,7 +2,8 @@
 // ("Tap the pumpkin" among eight farm emoji). Passing gives the verified role (normally Member) plus
 // any role their invite link carries. Very new Discord accounts go to staff for approval instead.
 // Settings live in module_settings, module 'verification':
-//   { enabled, channelId, roleId, logChannelId, minAccountAgeDays, panelMessageId }
+//   { enabled, channelId, roleId, unverifiedRoleId, logChannelId, minAccountAgeDays, panelMessageId }
+// unverifiedRoleId (optional) is given on join and taken away when the member passes.
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { randomInt, randomBytes } from 'node:crypto';
 
@@ -169,6 +170,9 @@ async function sendLog(guild, logChannelId, payload) {
 export async function completeVerification(context, member, settings, { by = 'puzzle' } = {}) {
   const guild = member.guild;
   await member.roles.add(settings.roleId, `Verified (${by})`);
+  if (settings.unverifiedRoleId && member.roles.cache?.has?.(settings.unverifiedRoleId)) {
+    await member.roles.remove(settings.unverifiedRoleId, 'Passed verification').catch(() => null);
+  }
   const pending = await takePending(context.db, guild.id, member.id, 'verified');
   let inviteNote = '';
   if (pending?.invite_role_id) {
@@ -186,12 +190,17 @@ export async function completeVerification(context, member, settings, { by = 'pu
 }
 
 /** On join while verification is on: remember which invite role is waiting. Never throws. */
-export async function handleVerificationJoin(context, member, settings) {
+export async function handleVerificationJoin(context, member, settings, joinInvite) {
   let inviteRoleId = null;
-  let inviteCode = null;
+  let inviteCode = joinInvite?.code || null;
+  if (settings.unverifiedRoleId) {
+    await member.roles.add(settings.unverifiedRoleId, 'Joined: unverified until they pass').catch((error) => {
+      console.error('[verification] could not give the unverified role', error);
+    });
+  }
   try {
     const { resolveInviteRole } = await import('./inviteRoleService.js');
-    const found = await resolveInviteRole(context, member);
+    const found = await resolveInviteRole(context, member, joinInvite);
     inviteRoleId = found?.role?.id || null;
     inviteCode = found?.code || null;
   } catch (error) {
@@ -203,6 +212,31 @@ export async function handleVerificationJoin(context, member, settings) {
     content: `👋 ${member} joined (account ${age} days old${inviteCode ? `, invite ${inviteCode}` : ''}). Waiting for verification.`,
   });
   return { inviteRoleId, inviteCode };
+}
+
+/** What a member's roles should become: everyone without the verified role carries the unverified role. */
+export function unverifiedFix(roleIds, settings) {
+  if (!settings?.unverifiedRoleId) return null;
+  const has = new Set(roleIds);
+  const verified = has.has(settings.roleId);
+  const marked = has.has(settings.unverifiedRoleId);
+  if (!verified && !marked) return 'add';
+  if (verified && marked) return 'remove';
+  return null;
+}
+
+/** Bring every member in line (run at start-up, catches joins missed while the bot was offline). */
+export async function syncUnverified(guild, settings) {
+  if (!settings?.unverifiedRoleId) return { added: 0, removed: 0 };
+  const members = await guild.members.fetch();
+  let added = 0; let removed = 0;
+  for (const member of members.values()) {
+    if (member.user.bot) continue;
+    const fix = unverifiedFix([...member.roles.cache.keys()], settings);
+    if (fix === 'add') { await member.roles.add(settings.unverifiedRoleId, 'Not verified yet').then(() => { added += 1; }).catch(() => null); }
+    if (fix === 'remove') { await member.roles.remove(settings.unverifiedRoleId, 'Already verified').then(() => { removed += 1; }).catch(() => null); }
+  }
+  return { added, removed };
 }
 
 async function startChallenge(interaction, key, note = '') {

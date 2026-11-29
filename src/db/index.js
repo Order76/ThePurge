@@ -337,6 +337,21 @@ export async function migrate(db) {
     );
     CREATE INDEX IF NOT EXISTS bug_reports_story_idx ON bug_reports (guild_id, story_thread_id);
 
+    CREATE TABLE IF NOT EXISTS message_log (
+      message_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      author_id TEXT,
+      author_name TEXT,
+      content TEXT,
+      attachments JSONB DEFAULT '[]'::jsonb,
+      edits JSONB DEFAULT '[]'::jsonb,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      edited_at TIMESTAMPTZ,
+      deleted_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS message_log_channel_idx ON message_log (guild_id, channel_id, created_at);
+
     INSERT INTO scheduled_jobs (guild_id, channel_id, job_type, payload, interval_seconds, next_run_at)
     SELECT
       purge_configs.guild_id,

@@ -16,11 +16,22 @@ export function wireDiscordEvents(context) {
       await ensureGuild(db, guild);
     }
 
-    await runEventFeature(context, 'inviteRoles', async () => {
-      const { loadLinks, refreshInviteCache } = await import('../services/inviteRoleService.js');
+    await runEventFeature(context, 'inviteTracking', async () => {
+      // Every server's invite use counts are remembered so each join can be matched to the invite it used.
+      const { refreshInviteCache, refreshVanityCache } = await import('../services/inviteRoleService.js');
       for (const guild of client.guilds.cache.values()) {
-        const links = await loadLinks(db, guild.id);
-        if (Object.keys(links).length > 0) await refreshInviteCache(guild);
+        await refreshInviteCache(guild);
+        await refreshVanityCache(guild);
+      }
+    });
+
+    await runEventFeature(context, 'verification', async () => {
+      const { loadSettings, syncUnverified } = await import('../services/verificationService.js');
+      for (const guild of client.guilds.cache.values()) {
+        const settings = await loadSettings(db, guild.id).catch(() => null);
+        if (!settings?.unverifiedRoleId) continue;
+        const result = await syncUnverified(guild, settings);
+        if (result.added || result.removed) console.log(`[verification] ${guild.name}: unverified role +${result.added} -${result.removed}`);
       }
     });
   });
@@ -45,6 +56,10 @@ export function wireDiscordEvents(context) {
   });
 
   client.on('messageCreate', async (message) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logMessage } = await import('../services/serverLog.js');
+      await logMessage(context, message);
+    });
     await runEventFeature(context, 'automod', async () => {
       const { runAutomod } = await import('../services/automodService.js');
       await runAutomod(context, message);
@@ -58,6 +73,10 @@ export function wireDiscordEvents(context) {
   });
 
   client.on('messageUpdate', async (oldMessage, newMessage) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logEdit } = await import('../services/serverLog.js');
+      await logEdit(context, oldMessage, newMessage);
+    });
     // Release notes are sometimes edited after posting; BUG references added then still count (each bug links once).
     if (!newMessage.guild || newMessage.id !== newMessage.channelId) return;
     await runEventFeature(context, 'bugs', async () => {
@@ -75,24 +94,30 @@ export function wireDiscordEvents(context) {
   });
 
   client.on('guildMemberAdd', async (member) => {
+    const { detectJoinInvite } = await import('../services/inviteRoleService.js');
+    const joinInvite = await detectJoinInvite(member).catch(() => null);
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logJoin } = await import('../services/serverLog.js');
+      await logJoin(context, member, joinInvite);
+    });
     await runEventFeature(context, 'raidAlert', () => handleRaidAlert(context, member));
     await runEventFeature(context, 'welcome', () => handleWelcome(context, member));
     const { loadSettings, handleVerificationJoin } = await import('../services/verificationService.js');
     const verification = member.user.bot ? null : await loadSettings(context.db, member.guild.id).catch(() => null);
-    const joinInfo = { verification: Boolean(verification) };
+    const joinInfo = { verification: Boolean(verification), inviteCode: joinInvite?.code };
     if (verification) {
       // Roles wait until the member passes verification (the invite role is remembered now, while it can be detected).
       await runEventFeature(context, 'verification', async () => {
-        const found = await handleVerificationJoin(context, member, verification);
-        joinInfo.inviteCode = found?.inviteCode;
+        const found = await handleVerificationJoin(context, member, verification, joinInvite);
+        joinInfo.inviteCode = found?.inviteCode || joinInfo.inviteCode;
         joinInfo.inviteRoleName = found?.inviteRoleId ? member.guild.roles.cache.get(found.inviteRoleId)?.name : undefined;
       });
     } else {
       await runEventFeature(context, 'autoroles', () => handleJoinRole(context, member));
       await runEventFeature(context, 'inviteRoles', async () => {
         const { getLogChannelId, handleInviteRoleJoin } = await import('../services/inviteRoleService.js');
-        const result = await handleInviteRoleJoin(context, member, { logChannelId: await getLogChannelId(context.db, member.guild.id) });
-        joinInfo.inviteCode = result?.code;
+        const result = await handleInviteRoleJoin(context, member, { logChannelId: await getLogChannelId(context.db, member.guild.id), joinInvite });
+        joinInfo.inviteCode = result?.code || joinInfo.inviteCode;
         const roleId = result?.given || result?.pending;
         joinInfo.inviteRoleName = roleId ? member.guild.roles.cache.get(roleId)?.name : undefined;
       });
@@ -104,25 +129,33 @@ export function wireDiscordEvents(context) {
   });
 
   client.on('inviteCreate', async (invite) => {
-    await runEventFeature(context, 'inviteRoles', async () => {
+    await runEventFeature(context, 'inviteTracking', async () => {
       const { rememberInvite } = await import('../services/inviteRoleService.js');
       rememberInvite(invite);
     });
   });
 
   client.on('inviteDelete', async (invite) => {
-    await runEventFeature(context, 'inviteRoles', async () => {
+    await runEventFeature(context, 'inviteTracking', async () => {
       const { forgetInvite } = await import('../services/inviteRoleService.js');
       forgetInvite(invite);
     });
   });
 
   client.on('guildMemberRemove', async (member) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logLeave } = await import('../services/serverLog.js');
+      await logLeave(context, member);
+    });
     await runEventFeature(context, 'welcome', () => handleLeave(context, member));
   });
 
   client.on('messageDelete', async (message) => {
     if (!message.guild) return;
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logDelete } = await import('../services/serverLog.js');
+      await logDelete(context, message);
+    });
     await audit.record({
       guildId: message.guild.id,
       actorId: message.author?.id || null,
@@ -133,11 +166,56 @@ export function wireDiscordEvents(context) {
     });
   });
 
+  client.on('messageDeleteBulk', async (messages, channel) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logBulkDelete } = await import('../services/serverLog.js');
+      await logBulkDelete(context, messages, channel);
+    });
+  });
+
+  client.on('voiceStateUpdate', async (before, after) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logVoice } = await import('../services/serverLog.js');
+      await logVoice(context, before, after);
+    });
+  });
+
+  client.on('guildAuditLogEntryCreate', async (entry, guild) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logAuditEntry } = await import('../services/serverLog.js');
+      await logAuditEntry(context, entry, guild);
+    });
+  });
+
+  client.on('guildMemberUpdate', async (before, after) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logMemberUpdate } = await import('../services/serverLog.js');
+      await logMemberUpdate(context, before, after);
+    });
+  });
+
+  client.on('userUpdate', async (before, after) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      const { logUserUpdate } = await import('../services/serverLog.js');
+      await logUserUpdate(context, client, before, after);
+    });
+  });
+
   client.on('messageReactionAdd', async (reaction, user) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      if (reaction.partial) await reaction.fetch().catch(() => null);
+      const { logReaction } = await import('../services/serverLog.js');
+      await logReaction(context, reaction, user, true);
+    });
     await runEventFeature(context, 'reactionRoles', () => handleReactionRole(context, reaction, user, 'add'));
   });
 
   client.on('messageReactionRemove', async (reaction, user) => {
+    await runEventFeature(context, 'serverLog', async () => {
+      if (reaction.partial) await reaction.fetch().catch(() => null);
+      const { logReaction } = await import('../services/serverLog.js');
+      await logReaction(context, reaction, user, false);
+    });
     await runEventFeature(context, 'reactionRoles', () => handleReactionRole(context, reaction, user, 'remove'));
   });
 }

@@ -10,6 +10,7 @@ export function createDiscordClient() {
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.GuildVoiceStates,
       GatewayIntentBits.GuildInvites,
+      GatewayIntentBits.GuildModeration,
     ],
     partials: [
       Partials.Message,
