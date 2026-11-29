@@ -21,9 +21,9 @@ export async function handleInteraction(context, interaction) {
       return;
     }
 
-    if (interaction.isStringSelectMenu?.() && interaction.customId.startsWith('rolepick:') && interaction.guild) {
-      const { handleRolePick } = await import('../services/rolePicker.js');
-      await handleRolePick(context, interaction);
+    if (interaction.isButton() && interaction.customId.startsWith('rolebtn:') && interaction.guild) {
+      const { handleRoleButton } = await import('../services/rolePicker.js');
+      await handleRoleButton(context, interaction);
       return;
     }
 

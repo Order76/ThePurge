@@ -1,16 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PermissionFlagsBits, PermissionsBitField } from 'discord.js';
-import { NONE, changeSummary, isSafeRole, roleChanges, rolePickId } from '../src/services/rolePicker.js';
+import { buttonChange, changeSummary, groupRoleIds, isSafeRole, parseRoleButtonId, roleButtonId } from '../src/services/rolePicker.js';
 
-test('picking replaces only the roles offered by that menu', () => {
-  assert.deepEqual(roleChanges(['a', 'b', 'c', NONE], ['b'], ['a', 'x']), { add: ['b'], remove: ['a'] });
-  assert.deepEqual(roleChanges(['a', 'b', NONE], ['a', 'b'], ['a']), { add: ['b'], remove: [] });
+test('button ids round-trip and reject junk', () => {
+  assert.deepEqual(parseRoleButtonId(roleButtonId('age', true, '123456')), { group: 'age', single: true, roleId: '123456' });
+  assert.equal(parseRoleButtonId('rolebtn:age:x:123456'), null);
+  assert.equal(parseRoleButtonId('rolebtn:age:s:abc'), null);
+  assert.equal(parseRoleButtonId('ticket:open:1'), null);
 });
 
-test('none clears the menu, values not offered are ignored', () => {
-  assert.deepEqual(roleChanges(['a', 'b', NONE], [NONE, 'a'], ['a', 'b', 'x']), { add: [], remove: ['a', 'b'] });
-  assert.deepEqual(roleChanges(['a', NONE], ['zzz'], []), { add: [], remove: [] });
+test('group roles come from the buttons on the same message', () => {
+  const rows = [
+    { components: [{ custom_id: 'rolebtn:age:s:111111' }, { custom_id: 'rolebtn:age:s:222222' }] },
+    { components: [{ custom_id: 'rolebtn:gender:s:333333' }, { custom_id: 'other' }] },
+  ];
+  assert.deepEqual(groupRoleIds(rows, 'age'), ['111111', '222222']);
+});
+
+test('single choice replaces, multi choice adds, a second click removes', () => {
+  assert.deepEqual(buttonChange(['a', 'b', 'c'], 'b', ['a', 'x'], true), { add: ['b'], remove: ['a'] });
+  assert.deepEqual(buttonChange(['a', 'b'], 'b', ['a'], false), { add: ['b'], remove: [] });
+  assert.deepEqual(buttonChange(['a', 'b'], 'a', ['a'], true), { add: [], remove: ['a'] });
 });
 
 test('staff-power, managed, @everyone and too-high roles are never self-assigned', () => {
@@ -24,9 +35,7 @@ test('staff-power, managed, @everyone and too-high roles are never self-assigned
   assert.ok(!isSafeRole(undefined, 10));
 });
 
-test('summary and ids', () => {
+test('summary text', () => {
   const roles = new Map([['a', { name: 'Emerald' }], ['b', { name: 'Rose' }]]);
-  assert.equal(changeSummary(roles, { add: ['a'], remove: ['b'] }), '✅ Added: Emerald · Removed: Rose');
-  assert.match(changeSummary(roles, { add: [], remove: [] }), /No change/);
-  assert.equal(rolePickId('colors'), 'rolepick:colors');
+  assert.equal(changeSummary(roles, { add: ['a'], remove: ['b'] }), '✅ Added **Emerald** · Removed **Rose**');
 });
