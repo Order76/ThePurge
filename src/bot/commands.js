@@ -288,7 +288,7 @@ export const commandData = [
         .setRequired(false))
       .addChannelOption((option) => option
         .setName('backlog')
-        .setDescription('Forum where Concern and Suggestion tickets are filed as backlog stories')
+        .setDescription('Forum where Bug, Concern and Suggestion tickets are filed as backlog stories')
         .addChannelTypes(ChannelType.GuildForum)
         .setRequired(false))
       .addStringOption((option) => option

@@ -317,6 +317,26 @@ export async function migrate(db) {
       PRIMARY KEY (guild_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS bug_reports (
+      id BIGSERIAL PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      thread_id TEXT UNIQUE,
+      story_thread_id TEXT,
+      ticket_id BIGINT,
+      reporter_id TEXT,
+      title TEXT NOT NULL,
+      details TEXT,
+      platform TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      confirmations TEXT[] DEFAULT ARRAY[]::TEXT[],
+      fixed_version TEXT,
+      release_thread_id TEXT,
+      fix_thread_id TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS bug_reports_story_idx ON bug_reports (guild_id, story_thread_id);
+
     INSERT INTO scheduled_jobs (guild_id, channel_id, job_type, payload, interval_seconds, next_run_at)
     SELECT
       purge_configs.guild_id,

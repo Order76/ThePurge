@@ -224,12 +224,31 @@ async function openTicket(context, interaction, panel, kind, answers) {
     color: panel.color,
   });
 
+  let storyThread = null;
   if (kind?.story && kind.storyForumId) {
-    await postBacklogStory(interaction.guild, kind, answers, {
+    storyThread = await postBacklogStory(interaction.guild, kind, answers, {
       ticketId: ticket.rows[0].id,
       reporter: interaction.user.id,
       channelId: channel.id,
     }, panel.color);
+  }
+
+  if (kind?.publicBug) {
+    const { fileBug, bugRef } = await import('./bugTracker.js');
+    const bug = await fileBug(context, interaction.guild, {
+      title: answers.subject,
+      details: answers.details,
+      platformText: answers.where,
+      reporterId: interaction.user.id,
+      ticketId: ticket.rows[0].id,
+      storyThreadId: storyThread?.id || null,
+    });
+    if (bug?.thread_id) {
+      await channel.send({
+        content: `Your bug is now public as **${bugRef(bug.id)}**: <#${bug.thread_id}>. Other players can add to it there, and you will be told here when it is fixed.`,
+        allowedMentions: { parse: [] },
+      }).catch(() => {});
+    }
   }
 
   await context.audit.record({
@@ -247,20 +266,21 @@ async function openTicket(context, interaction, panel, kind, answers) {
   };
 }
 
-/** File a story in the backlog forum for a Concern or Suggestion ticket. Never throws. */
+/** File a story in the backlog forum for a Bug, Concern or Suggestion ticket. Returns the thread or null; never throws. */
 async function postBacklogStory(guild, kind, answers, refs, color) {
   try {
     const forum = await guild.channels.fetch(kind.storyForumId).catch(() => null);
-    if (!forum?.threads?.create) return;
+    if (!forum?.threads?.create) return null;
     const story = storyPost(kind, answers, refs, forum.availableTags || []);
     const embed = new EmbedBuilder().setTitle(story.title).setColor(parseColor(color)).addFields(story.fields).setTimestamp(new Date());
-    await forum.threads.create({
+    return await forum.threads.create({
       name: story.name,
       appliedTags: story.appliedTags,
       message: { embeds: [embed], allowedMentions: { parse: [] } },
     });
   } catch (error) {
     console.warn('[tickets] backlog story failed:', error.message);
+    return null;
   }
 }
 

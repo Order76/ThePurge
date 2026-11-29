@@ -21,8 +21,8 @@ import { commandData } from '../src/bot/commands.js';
 
 const formPanel = { id: '7', title: 'Feedback & Reviews', color: '#2e7d32', questions: FEEDBACK_KINDS, staff_role_ids: ['900'] };
 
-test('feedback kinds are feedback, suggestion, concern and review', () => {
-  assert.deepEqual(FEEDBACK_KINDS.map((kind) => kind.key), ['feedback', 'suggestion', 'concern', 'review']);
+test('feedback kinds are feedback, bug, suggestion, concern and review', () => {
+  assert.deepEqual(FEEDBACK_KINDS.map((kind) => kind.key), ['feedback', 'bug', 'suggestion', 'concern', 'review']);
   for (const kind of FEEDBACK_KINDS) assert.ok(kind.fields.length >= 1 && kind.fields.length <= 5);
 });
 
@@ -39,8 +39,10 @@ test('classic panels have no kinds and keep one Open Ticket button', () => {
 test('form panels get one button per kind', () => {
   const rows = panelComponents(formPanel).map((row) => row.toJSON());
   const buttons = rows.flatMap((row) => row.components);
-  assert.deepEqual(buttons.map((b) => b.custom_id), ['ticket:form:7:feedback', 'ticket:form:7:suggestion', 'ticket:form:7:concern', 'ticket:form:7:review']);
-  assert.equal(buttons[2].style, ButtonStyle.Danger);
+  assert.deepEqual(buttons.map((b) => b.custom_id), ['ticket:form:7:feedback', 'ticket:form:7:bug', 'ticket:form:7:suggestion', 'ticket:form:7:concern', 'ticket:form:7:review']);
+  assert.equal(rows.length, 1);
+  assert.equal(buttons[1].style, ButtonStyle.Danger);
+  assert.equal(buttons[3].style, ButtonStyle.Danger);
 });
 
 test('kinds with unsafe keys are ignored', () => {
@@ -168,9 +170,9 @@ test('unknown kind is refused', async () => {
   assert.equal(result.ok, false);
 });
 
-test('concern and suggestion file backlog stories; feedback and review do not', () => {
+test('bug, concern and suggestion file backlog stories; feedback and review do not', () => {
   const kinds = withStoryForum(FEEDBACK_KINDS, '777');
-  assert.deepEqual(kinds.filter((k) => k.storyForumId === '777').map((k) => k.key), ['suggestion', 'concern']);
+  assert.deepEqual(kinds.filter((k) => k.storyForumId === '777').map((k) => k.key), ['bug', 'suggestion', 'concern']);
   assert.equal(withStoryForum(FEEDBACK_KINDS, null), FEEDBACK_KINDS);
 });
 

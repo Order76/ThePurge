@@ -51,6 +51,27 @@ export function wireDiscordEvents(context) {
     });
     await runEventFeature(context, 'customCommands', () => handleCustomCommand(context, message));
     await runEventFeature(context, 'levels', () => handleLeveling(context, message));
+    await runEventFeature(context, 'bugs', async () => {
+      const { handleBugMessage } = await import('../services/bugTracker.js');
+      await handleBugMessage(context, message);
+    });
+  });
+
+  client.on('messageUpdate', async (oldMessage, newMessage) => {
+    // Release notes are sometimes edited after posting; BUG references added then still count (each bug links once).
+    if (!newMessage.guild || newMessage.id !== newMessage.channelId) return;
+    await runEventFeature(context, 'bugs', async () => {
+      const message = newMessage.partial ? await newMessage.fetch() : newMessage;
+      const { handleBugMessage } = await import('../services/bugTracker.js');
+      await handleBugMessage(context, message);
+    });
+  });
+
+  client.on('threadUpdate', async (oldThread, newThread) => {
+    await runEventFeature(context, 'bugs', async () => {
+      const { handleBugThreadUpdate } = await import('../services/bugTracker.js');
+      await handleBugThreadUpdate(context, oldThread, newThread);
+    });
   });
 
   client.on('guildMemberAdd', async (member) => {

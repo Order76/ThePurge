@@ -15,6 +15,19 @@ export const FEEDBACK_KINDS = [
     ],
   },
   {
+    key: 'bug',
+    label: 'Bug',
+    emoji: '🐞',
+    style: 'danger',
+    story: 'Bug',
+    publicBug: true,
+    fields: [
+      { id: 'subject', label: 'What went wrong? (one line)', style: 'short', required: true, max: 100, placeholder: 'For example: my crops vanished after sleeping' },
+      { id: 'details', label: 'What happened? Steps help us fix it', style: 'paragraph', required: true, max: 1500, placeholder: 'What you did, what you expected, and what happened instead.' },
+      { id: 'where', label: 'Where were you playing?', style: 'short', required: false, max: 60, placeholder: 'Discord, Android app or web browser' },
+    ],
+  },
+  {
     key: 'suggestion',
     label: 'Suggestion',
     emoji: '💡',
@@ -129,10 +142,11 @@ export function storyPost(kind, answers, { ticketId, reporter, channelId }, foru
     .filter(Boolean)
     .slice(0, 5);
   const fields = [
-    { name: 'User story', value: clip(kind.story === 'Concern'
+    { name: 'User story', value: clip(kind.story !== 'Story'
       ? `As a player, I ran into a problem: ${answers.subject || '-'}`
       : `As a player, I want ${answers.subject || '-'}`, 1024) },
     { name: 'Details', value: clip(answers.details || '-', 1024) },
+    ...(answers.where ? [{ name: 'Where', value: clip(answers.where, 1024), inline: true }] : []),
     { name: 'Acceptance criteria', value: '☐ Reproduced or agreed\n☐ Fixed or built\n☐ Tested\n☐ Player told in their ticket' },
     { name: 'Source', value: `Ticket #${ticketId} · <#${channelId}>`, inline: true },
     { name: 'Reporter', value: `<@${reporter}>`, inline: true },
