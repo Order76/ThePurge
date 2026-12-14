@@ -188,6 +188,15 @@ export function wireDiscordEvents(context) {
   });
 
   client.on('guildMemberUpdate', async (before, after) => {
+    await runEventFeature(context, 'verification', async () => {
+      const { loadSettings } = await import('../services/verificationService.js');
+      const settings = await loadSettings(context.db, after.guild.id);
+      if (!settings?.newcomerCategoryId) return;
+      const { gainedRole, cleanNewcomerMessages } = await import('../services/newcomerCleanup.js');
+      if (!gainedRole(before, after, settings.roleId)) return;
+      const count = await cleanNewcomerMessages(after, settings);
+      if (count) console.log(`[newcomer-cleanup] ${after.guild.name}: removed ${count} newcomer-area messages for ${after.id}`);
+    });
     await runEventFeature(context, 'serverLog', async () => {
       const { logMemberUpdate } = await import('../services/serverLog.js');
       await logMemberUpdate(context, before, after);
