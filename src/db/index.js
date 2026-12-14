@@ -352,6 +352,16 @@ export async function migrate(db) {
     );
     CREATE INDEX IF NOT EXISTS message_log_channel_idx ON message_log (guild_id, channel_id, created_at);
 
+    CREATE TABLE IF NOT EXISTS automod_offences (
+      id BIGSERIAL PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      tier INTEGER NOT NULL,
+      term TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS automod_offences_user_idx ON automod_offences (guild_id, user_id, created_at);
+
     INSERT INTO scheduled_jobs (guild_id, channel_id, job_type, payload, interval_seconds, next_run_at)
     SELECT
       purge_configs.guild_id,

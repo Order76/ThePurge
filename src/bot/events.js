@@ -77,6 +77,14 @@ export function wireDiscordEvents(context) {
       const { logEdit } = await import('../services/serverLog.js');
       await logEdit(context, oldMessage, newMessage);
     });
+    if (newMessage.guild && oldMessage.content !== newMessage.content) {
+      await runEventFeature(context, 'automod', async () => {
+        const message = newMessage.partial ? await newMessage.fetch().catch(() => null) : newMessage;
+        if (!message) return;
+        const { runAutomod } = await import('../services/automodService.js');
+        await runAutomod(context, message, { edit: true });
+      });
+    }
     // Release notes are sometimes edited after posting; BUG references added then still count (each bug links once).
     if (!newMessage.guild || newMessage.id !== newMessage.channelId) return;
     await runEventFeature(context, 'bugs', async () => {

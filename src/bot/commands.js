@@ -92,6 +92,9 @@ export const commandData = [
       .setName('protect')
       .setDescription('Switch on the recommended set: outside invites, mention spam, floods, new-member links.'))
     .addSubcommand((command) => command
+      .setName('pg13')
+      .setDescription('Delete anything beyond PG-13 (edits too) and time people out, longer each offence.'))
+    .addSubcommand((command) => command
       .setName('status')
       .setDescription('List the AutoMod rules that are on.'))
     .addSubcommand((command) => command

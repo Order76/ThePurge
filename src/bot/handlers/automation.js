@@ -8,8 +8,23 @@ export async function handleAutomod(context, interaction) {
   }
 
   const subcommand = interaction.options.getSubcommand();
-  const { installProtectRules, invalidateAutomodRules } = await import('../../services/automodService.js');
+  const { installProtectRules, installPg13Rule, invalidateAutomodRules } = await import('../../services/automodService.js');
   invalidateAutomodRules(interaction.guild.id);
+
+  if (subcommand === 'pg13') {
+    await installPg13Rule(context.db, interaction.guild.id);
+    await context.audit.record({ guildId: interaction.guild.id, actorId: interaction.user.id, action: 'automod.pg13_on', source: 'discord' });
+    await interaction.reply({
+      content: [
+        '🛡️ PG-13 filter is on. Messages and edits beyond PG-13 are deleted at once, disguised spellings included.',
+        'Timeouts grow with each offence in 90 days: 5 min, 30 min, 2 h, 12 h, 1 day, 3 days, 1 week, 28 days.',
+        'Sexual content starts at 2 hours; slurs, hate and threats start at 1 day.',
+        'Mild words (damn, hell, crap, shit) are allowed. Staff are never caught. Every hit goes to the log channel.',
+      ].join('\n'),
+      ephemeral: true,
+    });
+    return;
+  }
 
   if (subcommand === 'protect') {
     await installProtectRules(context.db, interaction.guild.id);

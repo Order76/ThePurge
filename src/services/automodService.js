@@ -1,5 +1,6 @@
 import { PermissionsBitField } from 'discord.js';
 import { isModuleEnabled } from '../db/index.js';
+import { checkContent, describeSeconds, recordOffence, timeoutFor } from './contentFilter.js';
 
 // Rules live in automation_rules (rule_type 'automod'). trigger keys:
 //   blockInvites       other servers' invite links (this server's own invites and vanity are allowed)
@@ -9,7 +10,9 @@ import { isModuleEnabled } from '../db/index.js';
 //   maxMentions        more than N user/role mentions in one message (@everyone counts as 5)
 //   flood              { messages, seconds }: more than N messages in S seconds from one member
 //   newMemberLinks     { hours }: links from members who joined less than H hours ago
-// actions: [{ type: 'delete' } | { type: 'reply', message } | { type: 'timeout', durationSeconds }]
+//   contentFilter      'pg13': language beyond PG-13, disguised spellings included (contentFilter.js); edits are checked too
+// actions: [{ type: 'delete' } | { type: 'reply', message } | { type: 'timeout', durationSeconds }
+//           | { type: 'escalatingTimeout' }: longer each offence in 90 days, starting higher for worse tiers (contentFilter.js)]
 // Staff (Manage Messages or Administrator), bots and webhooks are never auto-moderated.
 
 const invitePattern = /(?:discord\.gg|discord(?:app)?\.com\/invite)\/([a-z0-9-]+)/gi;
@@ -69,7 +72,7 @@ async function loadRules(context, guildId) {
   const cached = ruleCache.get(guildId);
   if (cached && Date.now() - cached.at < RULE_CACHE_MS) return cached.rules;
   const result = await context.db.query(
-    'SELECT * FROM automation_rules WHERE guild_id = $1 AND rule_type = $2 AND enabled = TRUE ORDER BY id',
+    "SELECT * FROM automation_rules WHERE guild_id = $1 AND rule_type = $2 AND enabled = TRUE ORDER BY (trigger->>'contentFilter' IS NULL), id",
     [guildId, 'automod'],
   );
   ruleCache.set(guildId, { at: Date.now(), rules: result.rows });
@@ -88,8 +91,13 @@ async function isOwnInvite(guild, code) {
 }
 
 /** Which part of the trigger matched (a short reason), or null. */
-export async function matchRule(message, trigger, { now = Date.now(), ownInvite = isOwnInvite } = {}) {
+export async function matchRule(message, trigger, { now = Date.now(), ownInvite = isOwnInvite, edit = false } = {}) {
   const content = message.content || '';
+  if (trigger.contentFilter === 'pg13') {
+    const hit = checkContent(content);
+    if (hit) return `beyond PG-13 (tier ${hit.tier})`;
+  }
+  if (edit) return null; // an edit is only re-checked for content; links, mentions and floods were judged when it was sent
   if (trigger.blockInvites) {
     for (const code of inviteCodes(content)) {
       if (!(await ownInvite(message.guild, code))) return 'invite link';
@@ -108,13 +116,13 @@ export async function matchRule(message, trigger, { now = Date.now(), ownInvite 
   return null;
 }
 
-export async function runAutomod(context, message) {
-  if (!message.guild || message.author.bot || message.webhookId) return;
+export async function runAutomod(context, message, { edit = false } = {}) {
+  if (!message.guild || !message.author || message.author.bot || message.webhookId) return;
   if (isStaff(message.member)) return;
   if (!(await isModuleEnabled(context.db, message.guild.id, 'automod'))) return;
 
   for (const rule of await loadRules(context, message.guild.id)) {
-    const reason = await matchRule(message, rule.trigger || {});
+    const reason = await matchRule(message, rule.trigger || {}, { edit });
     if (reason) {
       await applyAutomodActions(context, message, rule.actions || [], rule.id, reason);
       break;
@@ -131,6 +139,20 @@ async function applyAutomodActions(context, message, actions, ruleId, reason) {
     if (action.type === 'reply' && action.message) {
       const sent = await message.channel.send({ content: `${message.author}, ${action.message}`, allowedMentions: { users: [message.author.id] } }).catch(() => null);
       if (sent) setTimeout(() => sent.delete().catch(() => null), 10_000).unref?.();
+    }
+    if (action.type === 'escalatingTimeout') {
+      const hit = checkContent(message.content);
+      if (hit) {
+        const prior = await recordOffence(context.db, { guildId: message.guild.id, userId: message.author.id, tier: hit.tier, term: hit.term }).catch(() => 0);
+        const seconds = timeoutFor(hit.tier, prior);
+        const label = `${describeSeconds(seconds)} (offence ${prior + 1} in ${90} days)`;
+        if (await message.member?.timeout?.(seconds * 1000, `AutoMod: beyond PG-13, ${label}`).then(() => true).catch(() => false)) done.push(`timed out ${label}`);
+        const note = await message.channel.send({
+          content: `${message.author}, this server is PG-13. Your message was removed and you are timed out for ${describeSeconds(seconds)}. Each repeat makes it longer.`,
+          allowedMentions: { users: [message.author.id] },
+        }).catch(() => null);
+        if (note) setTimeout(() => note.delete().catch(() => null), 15_000).unref?.();
+      }
     }
     if (action.type === 'timeout') {
       const seconds = Number(action.durationSeconds || 60);
@@ -189,6 +211,26 @@ export const PROTECT_RULES = [
   { trigger: { flood: { messages: 6, seconds: 8 } }, actions: [{ type: 'delete' }, { type: 'timeout', durationSeconds: 300 }, { type: 'reply', message: 'slow down a little, please.' }] },
   { trigger: { newMemberLinks: { hours: 24 } }, actions: [{ type: 'delete' }, { type: 'reply', message: 'new members can share links after their first day.' }] },
 ];
+
+/** The PG-13 rule: delete, then an escalating timeout. Installed first so it wins over the other rules. */
+export const PG13_RULE = { trigger: { contentFilter: 'pg13', preset: 'pg13' }, actions: [{ type: 'delete' }, { type: 'escalatingTimeout' }] };
+
+export async function installPg13Rule(db, guildId) {
+  await db.query(
+    "UPDATE automation_rules SET enabled = FALSE, updated_at = NOW() WHERE guild_id = $1 AND rule_type = 'automod' AND trigger->>'preset' = 'pg13'",
+    [guildId],
+  );
+  await db.query(
+    "INSERT INTO automation_rules (guild_id, rule_type, trigger, actions, enabled) VALUES ($1, 'automod', $2, $3, TRUE)",
+    [guildId, JSON.stringify(PG13_RULE.trigger), JSON.stringify(PG13_RULE.actions)],
+  );
+  await db.query(
+    `INSERT INTO module_settings (guild_id, module_name, enabled, config, updated_at) VALUES ($1, 'automod', TRUE, '{}'::jsonb, NOW())
+     ON CONFLICT (guild_id, module_name) DO UPDATE SET enabled = TRUE, updated_at = NOW()`,
+    [guildId],
+  );
+  invalidateAutomodRules(guildId);
+}
 
 /** Install (or re-install) the protect bundle. Older protect rules are switched off, other rules are kept. */
 export async function installProtectRules(db, guildId) {
